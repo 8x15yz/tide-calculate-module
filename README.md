@@ -1,118 +1,157 @@
-# EOT20 Tide GRIB Generator
+# EOT20 Tide Calculate Module
 
-EOT20 기반의 전지구 astronomical tide height 격자장을 생성하고, 이를 NetCDF 및 선택적으로 GRIB2로 저장하기 위한 초안 프로젝트입니다.
+Generates global **astronomical tide height** fields from the [EOT20](https://www.seanoe.org/data/00683/79489/) ocean tide model and, optionally, uploads them to S3 and registers metadata in MongoDB.
 
-이 저장소의 목적은 “tide 요청에 대응 가능한 전지구 조석 데이터셋”을 만드는 것입니다. EOT20 원본은 시간별 forecast 파일이 아니라 조석 분조별 harmonic constants, 즉 amplitude/phase 모델이므로, 본 모듈은 이를 특정 run time과 forecast step에 대해 시간별 tide height로 계산한 뒤 0.25° regular lat/lon grid에 저장합니다.
+EOT20 provides harmonic constants (amplitude and phase) for 17 tidal constituents. It is not a time series. This module sums those constituents to compute tide height at each requested time, then writes the result as a 0.25° global NetCDF grid.
 
-## Target product
+> **Astronomical tide only.** The output does not include storm surge, meteorological water level, waves, wind setup, river discharge, or observed sea level anomaly.
 
-예상 산출물 개념:
+## Output
 
-```text
-EOT20-based Global Astronomical Tide Height
-```
-
-예상 격자:
-
-```text
-longitude: 0.00, 0.25, ..., 359.75  # 1440 points
-latitude : 90.00, 89.75, ..., -90.00 # 721 points
-grid size: 1440 x 721 = 1,038,240 cells
-```
-
-예상 시간축:
-
-```text
-run time: 00Z or 12Z
-steps   : f000, f003, ..., f120
-period  : 5 days
-count   : 41 files
-```
-
-## What this product is
-
-This product provides astronomical tide height calculated from EOT20 tidal harmonic constituents.
-
-## What this product is not
-
-This product does not include:
-
-- storm surge
-- meteorological water level
-- wave height
-- wind setup
-- river discharge
-- observed sea level anomaly
-- real-time data assimilation
+| Item | Value |
+|---|---|
+| Variable | `tidal_elevation` (m, float32) |
+| Grid | 0.25° regular lat/lon, 1440 × 721 |
+| Time step | 3 h (00Z, 03Z, …, 21Z), 8 files per day |
+| Format | NetCDF4 (CF-1.8, zlib); GRIB2 optional |
+| File name | `tidal_elevation_{YYYYMMDD}_{HH}Z.nc` |
 
 ## Repository structure
 
 ```text
 .
-├── README.md
+├── generate_eot20_tide.py     # Copy used by tide_pipeline.py (same as src/)
+├── tide_pipeline.py           # Generate → S3 upload → MongoDB metadata
+├── tide_cleanup.py            # Delete one day's data from S3 and MongoDB
+├── metadata.example.json
 ├── requirements.txt
 ├── src/
-│   └── generate_eot20_tide.py
+│   ├── generate_eot20_tide.py # Core: tide field generation
+│   ├── inspect_eot20_files.py # Inspect EOT20 NetCDF structure
+│   ├── validate_phase.py      # Validate raw EOT20 (0.125°) against NOAA
+│   ├── validate_output.py     # Validate generated files (0.25°) against NOAA
+│   ├── validate_pytmd.py      # Compare against pyTMD
+│   └── validate_tide.py       # Sanity checks at known locations
 └── docs/
-    ├── REFERENCES.md
     ├── METHOD.md
-    └── PRODUCT_SPEC.md
+    ├── PRODUCT_SPEC.md
+    ├── REFERENCES.md
+    └── development_log.md
 ```
 
-## Quick start
+## Setup
 
-Install basic dependencies:
+### 1. Install dependencies
 
 ```bash
 pip install -r requirements.txt
+pip install boto3 pymongo requests   # pipeline and validation scripts
+pip install pyTMD                    # only for validate_pytmd.py
 ```
 
-Inspect the EOT20 NetCDF file first:
+`eccodes` is required only when writing GRIB2.
+
+### 2. Download EOT20 data
+
+The EOT20 NetCDF files (~127 MB each) are **not included** in this repository (`*.nc` is git-ignored). Download them from [SEANOE](https://www.seanoe.org/data/00683/79489/) and place them as follows:
+
+```text
+ocean_tides/ocean_tides/{CONSTITUENT}_ocean_eot20.nc   # 17 files, used
+load_tides/load_tides/{CONSTITUENT}_load_eot20.nc      # optional, not used
+```
+
+## Usage
+
+### Inspect source files
 
 ```bash
-python src/generate_eot20_tide.py inspect --eot20 ./EOT20_ocean.nc
+python src/generate_eot20_tide.py inspect --ocean-dir ./ocean_tides/ocean_tides
 ```
 
-Generate 5 days of 3-hourly NetCDF outputs:
+### Generate NetCDF locally
 
 ```bash
 python src/generate_eot20_tide.py generate \
-  --eot20 ./EOT20_ocean.nc \
+  --ocean-dir ./ocean_tides/ocean_tides \
   --out-dir ./out_eot20_tide \
-  --run 2026052000 \
-  --days 5 \
-  --step-hours 3 \
+  --start-date 20260520 \
+  --end-date 20260521 \
   --write-netcdf
 ```
 
-Generate NetCDF and GRIB2 outputs:
+Add `--write-grib` for GRIB2 output.
+
+### Run the full pipeline (generate + S3 + MongoDB)
 
 ```bash
-python src/generate_eot20_tide.py generate \
-  --eot20 ./EOT20_ocean.nc \
-  --out-dir ./out_eot20_tide \
-  --run 2026052000 \
-  --days 5 \
-  --step-hours 3 \
-  --write-netcdf \
-  --write-grib \
-  --bits-per-value 12
+# Local test only
+python tide_pipeline.py --start-date 20260520 --end-date 20260520 --no-s3 --no-mongo
+
+# Full run
+python tide_pipeline.py --start-date 20260101 --end-date 20261231
 ```
 
-## Important validation points
+Environment variables:
 
-Before production use, validate:
+| Name | Default |
+|---|---|
+| `S3_BUCKET` | `optimal-loads` |
+| `AWS_REGION` | `ap-northeast-2` |
+| `MONGO_URI` | (empty → MongoDB disabled) |
+| `MONGO_DB` | `optimal_loads` |
+| `MONGO_COL` | `assets_metadata` |
+| `MONGO_DIR_COL` | `directories` |
 
-1. EOT20 variable names and dimensions.
-2. Amplitude unit: `m`, `cm`, or `mm`.
-3. Phase convention: `cos(speed*t - phase)` vs `cos(speed*t + phase)`.
-4. Whether astronomical and nodal corrections are required for the target accuracy.
-5. GRIB2 parameter metadata and local parameter definition.
-6. Comparison against known tide gauge or a trusted tide prediction library/model.
+S3 key: `eot20/tide/{YYYY}/{YYYY-MM}/{YYYY-MM-DD}/{filename}`. Local files are deleted after a successful upload.
 
-## Suggested disclaimer
+### Clean up a day
+
+```bash
+python tide_cleanup.py --date 20260501 --dry-run   # preview
+python tide_cleanup.py --date 20260501             # delete
+```
+
+## Method
 
 ```text
-This product provides astronomical tide height calculated from EOT20 tidal harmonic constituents.
-It should not be interpreted as storm surge, meteorological water level, observed sea level, or wave information.
+h(t) = Σ A_i · cos(ω_i · t − φ_i)
 ```
+
+- `A_i`, `φ_i`: amplitude (cm → m) and phase (degrees) from EOT20
+- `ω_i`: angular speed of constituent `i` (degrees/hour)
+- `t`: hours since **1900-01-01 00:00 UTC**
+
+The epoch is not stated in the EOT20 files. It was determined by testing against NOAA predictions: 1900-01-01 gave an RMSE of 0.17 m, while J2000 gave 1.01 m.
+
+The 0.125° source grid is downsampled to 0.25° by nearest-neighbour selection. Values with |h| > 15 m are set to NaN. See [docs/METHOD.md](docs/METHOD.md) for details.
+
+## Validation
+
+Generated 0.25° files compared with [NOAA CO-OPS](https://tidesandcurrents.noaa.gov/) hourly predictions (MSL datum):
+
+| Station | Tide type | RMSE |
+|---|---|---|
+| Pensacola, FL | Diurnal, small range | 0.151 m |
+| San Francisco, CA | Semidiurnal | 0.275 m |
+| Anchorage, AK | Large range | 0.817 m |
+| Seattle, WA | Mixed | 1.627 m |
+
+Accuracy is suitable for open-ocean and small-to-moderate tidal range areas. Large-range areas (> 4 m) and enclosed bays or straits need further validation. See [docs/development_log.md](docs/development_log.md).
+
+## Limitations
+
+- **No nodal corrections**: `f = 1`, `u = 0`, `V₀ = 0`. Effect is small for short-term prediction.
+- **Load tide not included**: only `ocean_tides/` is used.
+- **Resolution loss**: 0.125° → 0.25° moves some coastal points onto land.
+- **Few shallow-water constituents**: lower accuracy in large-range or complex coastal areas.
+
+## References
+
+- Hart-Davis, M. G. et al. (2021). *EOT20: a global ocean tide model from multi-mission satellite altimetry.* Earth System Science Data, 13, 3869–3884. [doi:10.5194/essd-13-3869-2021](https://doi.org/10.5194/essd-13-3869-2021)
+- Hart-Davis, M. G. et al. (2021). *EOT20 – A global Empirical Ocean Tide model from multi-mission satellite altimetry.* SEANOE. [doi:10.17882/79489](https://doi.org/10.17882/79489)
+- pyTMD — Python-based tidal prediction software: [documentation](https://pytmd.readthedocs.io/), [GitHub](https://github.com/pyTMD/pyTMD)
+- NOAA CO-OPS Tides & Currents: [data API](https://api.tidesandcurrents.noaa.gov/api/prod/)
+- ECMWF ecCodes: [documentation](https://sites.ecmwf.int/docs/eccodes/), [eccodes-python](https://github.com/ecmwf/eccodes-python)
+- WMO GRIB2 code table 4.2: [codes.wmo.int](https://codes.wmo.int/grib2/codeflag/4.2)
+
+See [docs/REFERENCES.md](docs/REFERENCES.md) for notes on each reference.
