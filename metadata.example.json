@@ -1,0 +1,10 @@
+{
+  "variable": "tidal_elevation",
+  "long_name": "Astronomical tide height calculated from EOT20 harmonic constituents",
+  "unit": "m",
+  "source_model": "EOT20",
+  "grid": "0.25 degree regular latitude-longitude",
+  "temporal_resolution": "3 hours",
+  "forecast_range_hours": 120,
+  "note": "Astronomical tide only. Does not include storm surge, wave height, meteorological water level, or observed sea level anomaly."
+}

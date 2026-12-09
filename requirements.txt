@@ -1,0 +1,7 @@
+numpy
+pandas
+xarray
+netCDF4
+
+# Optional, required only for GRIB2 writing
+eccodes
